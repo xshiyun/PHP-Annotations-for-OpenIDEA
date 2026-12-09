@@ -11,7 +11,7 @@
 | 注解补全 | `completion` | 在 docblock 内 `@` 之后补全项目中已声明的注解类（docblock 带 `@Annotation`／类带 `#[Attribute]`），显示 FQN、说明文档；未 import 时通过 `additional_edits` 自动补 `use` |
 | 跳转定义 | `definition` | 光标落在注解名上，跳转到注解类声明（支持 `use` 别名解析） |
 | 悬停文档 | `hover` | 显示注解的 FQN、所在文件与 docblock 摘要；无法解析时提示导入方式 |
-| Import 快速修复 | `code-actions` | 注解未导入但可按命名空间解析时，提供 `Import annotation 'FQN'` |
+| Import 快速修复 | `code-actions` | 注解未导入但可按命名空间解析时，提供 `Import annotation 'FQN'`：补一条完整 `use`；短名被别处占用时改用 `Route2` 之类别名，并把注解名一起改成别名 |
 | 未知注解提示 | `diagnostics` | docblock 内出现无法解析的注解时报 `unknown-annotation` 警告，跳过 `@param/@return/@var/@phpstan-*/@psalm-*` 等标准 PHPDoc 标签 |
 | 重建索引 | command `reindex` | 清除注解索引缓存并重建，索引按项目根缓存 60 秒 |
 
