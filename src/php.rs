@@ -621,6 +621,49 @@ pub fn is_imported(file: &PhpFile, fqn: &str) -> bool {
     file.uses.iter().any(|d| d.fqn.eq_ignore_ascii_case(fqn))
 }
 
+/// 生成不冲突别名时最多尝试的数字后缀数量。
+const MAX_ALIAS_SUFFIX: u32 = 20;
+
+/// 接受补全后，代码里应当用什么名字引用这个注解类。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportPlan {
+    /// 写进代码的名字：短名、别名，或全限定名。
+    pub insert_text: String,
+    /// 需要新增的 `use` 语句；`None` 表示无需改动导入区。
+    pub statement: Option<String>,
+}
+
+/// 依据文件现有的 `use` / 别名与已声明类名，决定补全要插入的名字。
+///
+/// 直接写短名可能与已有 `use` 撞名，PHP 会报
+/// `Cannot use App\Annotation\Route as Route because the name is already in use`。
+/// 依次尝试：复用同 FQN 的已有别名 → 短名 → 数字后缀别名 → 退化为全限定名。
+pub fn plan_import(file: &PhpFile, fqn: &str) -> ImportPlan {
+    let short = short_name(fqn).to_string();
+    if let Some(decl) = file.uses.iter().find(|d| d.fqn.eq_ignore_ascii_case(fqn)) {
+        return ImportPlan { insert_text: decl.alias.clone(), statement: None };
+    }
+    if !name_taken(file, &short) {
+        return ImportPlan { insert_text: short, statement: Some(format!("use {fqn};")) };
+    }
+    for n in 2..=MAX_ALIAS_SUFFIX {
+        let alias = format!("{short}{n}");
+        if !name_taken(file, &alias) {
+            return ImportPlan {
+                insert_text: alias.clone(),
+                statement: Some(format!("use {fqn} as {alias};")),
+            };
+        }
+    }
+    ImportPlan { insert_text: format!("\\{fqn}"), statement: None }
+}
+
+/// 这个名字在当前文件里是否已经指向别的东西（`use` 别名或本文件声明的类）。
+fn name_taken(file: &PhpFile, name: &str) -> bool {
+    file.uses.iter().any(|d| d.alias.eq_ignore_ascii_case(name))
+        || file.classes.iter().any(|c| c.name.eq_ignore_ascii_case(name))
+}
+
 /// `App\Annotation\Route` → `Route`。
 pub fn short_name(fqn: &str) -> &str {
     fqn.rsplit('\\').next().unwrap_or(fqn)
@@ -812,9 +855,49 @@ fn heredoc_end(text: &str, at: usize) -> usize {
 
 fn after_open_tag(text: &str) -> usize {
     let b = text.as_bytes();
-    match text.find("<?php") {
+    let start = match text.find("<?php") {
         Some(i) => line_end(b, i + 5),
-        None => 0,
+        None => return 0,
+    };
+    // `declare(strict_types=1);` 必须是脚本的第一条语句，`use` 只能写在它后面。
+    after_declares(text, b, start)
+}
+
+/// 跳过文件开头的 `declare(...)` 声明（连同其间的空白与注释），返回可插入 `use` 的位置。
+fn after_declares(text: &str, b: &[u8], from: usize) -> usize {
+    let mut at = from;
+    loop {
+        let mut j = at;
+        loop {
+            skip_ws(b, &mut j);
+            if j + 1 < b.len() && b[j] == b'/' && b[j + 1] == b'/' {
+                j = line_end(b, j);
+                continue;
+            }
+            if j + 1 < b.len() && b[j] == b'/' && b[j + 1] == b'*' {
+                match text[j + 2..].find("*/") {
+                    Some(p) => {
+                        j = j + 2 + p + 2;
+                        continue;
+                    }
+                    None => break,
+                }
+            }
+            // `#` 注释；`#[` 是 attribute，不算注释。
+            if j < b.len() && b[j] == b'#' && !(j + 1 < b.len() && b[j + 1] == b'[') {
+                j = line_end(b, j);
+                continue;
+            }
+            break;
+        }
+        if j >= b.len() || !kw(b, j, "declare") {
+            return at;
+        }
+        let end = semicolon_after(b, j + "declare".len());
+        if end == 0 {
+            return at;
+        }
+        at = end;
     }
 }
 

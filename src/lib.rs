@@ -278,11 +278,11 @@ fn build_index(project: &Project) -> Index {
     index
 }
 
-/// 一条 `use` 文本编辑，插在已有导入之后。调用方已确认没导入过。
-fn import_edit(text: &str, file: &php::PhpFile, fqn: &str) -> TextEdit {
+/// 一条 `use` 文本编辑，插在已有导入之后。调用方已确认没导入过，且语句本身不撞名。
+fn import_edit(text: &str, file: &php::PhpFile, statement: &str) -> TextEdit {
     let at = file.import_at.min(text.len());
     let pos = position(text, at);
-    TextEdit { range: Range { start: pos, end: pos }, text: format!("\nuse {fqn};") }
+    TextEdit { range: Range { start: pos, end: pos }, text: format!("\n{statement}") }
 }
 
 /// 这个名字还需要补 `use` 吗？写了全名、已导入、或就在当前命名空间下的不算。
@@ -350,8 +350,19 @@ impl Providers for PhpAnnotations {
             if !class.doc.is_empty() {
                 item.documentation = Some(class.doc.clone());
             }
-            if needs_import(&file, &typed, &class.fqn) {
-                item.additional_edits.push(import_edit(&doc.text, &file, &class.fqn));
+            if typed.starts_with('\\') {
+                // 用户写的就是全限定名，补全成同样可解析的全限定名。
+                item.insert_text = format!("\\{}", class.fqn);
+            } else {
+                // 插入的名字要避开文件里已有的短名/别名，否则接受补全后 `use` 会撞名；
+                // 已导入但换了别名时，要复用那个别名。
+                let plan = php::plan_import(&file, &class.fqn);
+                item.insert_text = plan.insert_text;
+                if needs_import(&file, &typed, &class.fqn) {
+                    if let Some(statement) = plan.statement {
+                        item.additional_edits.push(import_edit(&doc.text, &file, &statement));
+                    }
+                }
             }
             items.push(item);
             if items.len() >= 200 {
@@ -510,3 +521,114 @@ impl Plugin for PhpAnnotations {
 }
 
 register_plugin!(PhpAnnotations, providers, hover, diagnostics);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 复刻 `completion` 里的规则：选插入名字、决定是否附带 `use` 编辑，
+    /// 然后按编辑器的顺序应用，得到「接受补全后」的文件文本。
+    fn accept(text: &str, typed: &str, fqn: &str, typed_at: usize) -> String {
+        let file = php::parse(text);
+        let (insert_text, edit) = if typed.starts_with('\\') {
+            (format!("\\{fqn}"), None)
+        } else {
+            let plan = php::plan_import(&file, fqn);
+            let edit = if needs_import(&file, typed, fqn) {
+                plan.statement.as_deref().map(|stmt| import_edit(text, &file, stmt))
+            } else {
+                None
+            };
+            (plan.insert_text, edit)
+        };
+        let mut out = text.to_string();
+        if let Some(edit) = edit {
+            let start = offset(&out, edit.range.start).expect("use 编辑起点");
+            let end = offset(&out, edit.range.end).expect("use 编辑终点");
+            out.replace_range(start..end, &edit.text);
+        }
+        // 导入区在 docblock 之前，先把偏移补上再替换已输入的名字。
+        let shift = out.len() as isize - text.len() as isize;
+        let start = (typed_at as isize + shift) as usize;
+        out.replace_range(start..start + typed.len(), &insert_text);
+        out
+    }
+
+    fn typed_at_of(text: &str, typed: &str) -> usize {
+        text.find(&format!("@{typed}")).expect("docblock 里有待补全的注解") + 1
+    }
+
+    #[test]
+    fn accepted_completion_avoids_duplicate_short_name() {
+        let text = "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Http;\n\nuse Vendor\\Http\\Route;\n\n/** @Ro */\nfinal class Controller\n{\n}\n";
+        let accepted = accept(text, "Ro", "App\\Annotation\\Route", typed_at_of(text, "Ro"));
+
+        assert!(
+            accepted.contains("use App\\Annotation\\Route as Route2;"),
+            "短名 Route 已被占用，应生成不冲突的别名：\n{accepted}"
+        );
+        assert!(accepted.contains("/** @Route2 */"), "补全应写入别名：\n{accepted}");
+
+        let uses = php::parse(&accepted).uses;
+        let mut names: Vec<String> = uses.iter().map(|d| d.alias.to_ascii_lowercase()).collect();
+        let total = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), total, "重复短名会让 PHP 报 name is already in use：\n{accepted}");
+        assert_eq!(
+            uses.iter().find(|d| d.alias == "Route2").map(|d| d.fqn.as_str()),
+            Some("App\\Annotation\\Route")
+        );
+        assert_eq!(
+            uses.iter().find(|d| d.alias == "Route").map(|d| d.fqn.as_str()),
+            Some("Vendor\\Http\\Route"),
+            "原有的 use 不能被改写：\n{accepted}"
+        );
+    }
+
+    #[test]
+    fn accepted_completion_reuses_existing_alias() {
+        let text = "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Http;\n\nuse App\\Annotation\\Route as AnnotationRoute;\n\n/** @Ro */\nfinal class Controller\n{\n}\n";
+        let accepted = accept(text, "Ro", "App\\Annotation\\Route", typed_at_of(text, "Ro"));
+
+        assert!(accepted.contains("/** @AnnotationRoute */"), "应复用已有别名：\n{accepted}");
+        assert_eq!(
+            accepted.matches("App\\Annotation\\Route").count(),
+            1,
+            "已导入时不应再追加 use：\n{accepted}"
+        );
+    }
+
+    #[test]
+    fn accepted_completion_avoids_class_declared_in_same_file() {
+        let text = "<?php\n\nnamespace App\\Http;\n\n/** @Ro */\nfinal class Route\n{\n}\n";
+        let accepted = accept(text, "Ro", "App\\Annotation\\Route", typed_at_of(text, "Ro"));
+
+        assert!(accepted.contains("/** @Route2 */"), "本文件的 Route 类也算占用短名：\n{accepted}");
+        assert!(accepted.contains("use App\\Annotation\\Route as Route2;"), "\n{accepted}");
+    }
+
+    #[test]
+    fn accepted_completion_keeps_declare_first() {
+        let text = "<?php\ndeclare(strict_types=1);\n\n/** @Ro */\nfinal class Controller\n{\n}\n";
+        let accepted = accept(text, "Ro", "App\\Annotation\\Route", typed_at_of(text, "Ro"));
+
+        assert!(
+            accepted.starts_with("<?php\ndeclare(strict_types=1);\nuse App\\Annotation\\Route;"),
+            "declare 必须是脚本的第一条语句：\n{accepted}"
+        );
+        assert!(accepted.contains("/** @Route */"), "\n{accepted}");
+    }
+
+    #[test]
+    fn accepted_completion_keeps_declare_first_behind_comment() {
+        let text = "<?php\n// entry point\n\ndeclare(strict_types=1);\n\n/** @Ro */\nfinal class Controller\n{\n}\n";
+        let accepted = accept(text, "Ro", "App\\Annotation\\Route", typed_at_of(text, "Ro"));
+
+        assert!(
+            accepted.contains("declare(strict_types=1);\nuse App\\Annotation\\Route;"),
+            "use 必须排在 declare 之后：\n{accepted}"
+        );
+        assert!(!accepted.contains("use App\\Annotation\\Route;\n// entry point"), "\n{accepted}");
+    }
+}
