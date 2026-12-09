@@ -156,6 +156,12 @@ pub fn parse(text: &str) -> PhpFile {
             }
             b'}' => {
                 depth = depth.saturating_sub(1);
+                // 类体 / 函数体结束，紧挨着的 docblock 只属于刚结束的成员，
+                // 不能再跟着去标记下一个类（否则方法上的 `@Annotation` 会把后面的类变成假注解类）。
+                if depth == 0 {
+                    doc = None;
+                    attrs.clear();
+                }
                 i += 1;
                 continue;
             }

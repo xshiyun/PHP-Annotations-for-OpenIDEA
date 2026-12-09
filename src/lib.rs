@@ -307,6 +307,30 @@ fn needs_import(file: &php::PhpFile, name: &str, fqn: &str) -> bool {
     true
 }
 
+/// 「导入注解」quick fix 的编辑：需要时补一条完整的 `use`；短名被占用、
+/// 或该类已以别名导入时，把注解名一起改成别名的写法，否则改完还是解析不到。
+fn quickfix_edits(
+    text: &str,
+    file: &php::PhpFile,
+    annotation: &php::DocAnnotation,
+    fqn: &str,
+) -> Vec<TextEdit> {
+    let plan = php::plan_import(file, fqn);
+    let mut edits = Vec::new();
+    if needs_import(file, &annotation.name, fqn) {
+        if let Some(statement) = plan.statement {
+            edits.push(import_edit(text, file, &statement));
+        }
+    }
+    if !plan.insert_text.eq_ignore_ascii_case(&annotation.name) {
+        edits.push(TextEdit {
+            range: range_at(text, annotation.start, annotation.end),
+            text: plan.insert_text,
+        });
+    }
+    edits
+}
+
 fn range_at(text: &str, start: usize, end: usize) -> Range {
     Range { start: position(text, start), end: position(text, end) }
 }
@@ -411,14 +435,19 @@ impl Providers for PhpAnnotations {
             }
             let Some(fqn) = php::resolve(&annotation.name, &file) else { continue };
             let Some(class) = self.index.find(&fqn) else { continue };
-            if !needs_import(&file, &annotation.name, &class.fqn) {
+            // 这个名字已经指向索引里的注解类，不需要修。
+            if fqn.eq_ignore_ascii_case(&class.fqn) {
+                continue;
+            }
+            let edits = quickfix_edits(&doc.text, &file, &annotation, &class.fqn);
+            if edits.is_empty() {
                 continue;
             }
             actions.push(CodeAction {
                 title: format!("Import annotation '{}'", class.fqn),
                 kind: Some("quickfix".to_string()),
                 preferred: true,
-                edits: vec![(doc.path.clone(), vec![import_edit(&doc.text, &file, &class.fqn)])],
+                edits: vec![(doc.path.clone(), edits)],
                 data: None,
             });
         }
@@ -551,6 +580,24 @@ mod tests {
         let shift = out.len() as isize - text.len() as isize;
         let start = (typed_at as isize + shift) as usize;
         out.replace_range(start..start + typed.len(), &insert_text);
+        out
+    }
+
+    /// 按编辑器的顺序应用一批编辑：从后往前替换，前一处编辑不会打乱后一处的偏移。
+    fn apply_edits(text: &str, mut edits: Vec<TextEdit>) -> String {
+        let mut spans: Vec<(usize, usize, String)> = edits
+            .drain(..)
+            .map(|edit| {
+                let start = offset(text, edit.range.start).expect("编辑起点");
+                let end = offset(text, edit.range.end).expect("编辑终点");
+                (start, end, edit.text)
+            })
+            .collect();
+        spans.sort_by_key(|(start, _end, _text)| *start);
+        let mut out = text.to_string();
+        for (start, end, new_text) in spans.into_iter().rev() {
+            out.replace_range(start..end, &new_text);
+        }
         out
     }
 
@@ -687,5 +734,53 @@ mod tests {
                 "导入位置不能落在未闭合的 declare 括号里（{text:?} → {head:?}）"
             );
         }
+    }
+
+    #[test]
+    fn method_docblock_does_not_mark_next_class_as_annotation() {
+        let text = "<?php\n\nclass Base\n{\n    /** @Annotation */\n    public function boot()\n    {\n    }\n}\n\nclass Plain\n{\n}\n";
+        let file = php::parse(text);
+        let plain = file.classes.iter().find(|class| class.name == "Plain").expect("Plain 类");
+        assert!(
+            !plain.is_annotation,
+            "方法上的 docblock 不能污染后面的类，否则索引里会多出假注解类"
+        );
+    }
+
+    #[test]
+    fn quickfix_writes_use_statement() {
+        let text = "<?php\n\nnamespace App\\Http;\n\n/** @Route */\nfinal class Controller\n{\n}\n";
+        let file = php::parse(text);
+        let annotation = php::all_doc_annotations(text).pop().expect("注解");
+        let edits = quickfix_edits(text, &file, &annotation, "App\\Annotation\\Route");
+        let applied = apply_edits(text, edits);
+        assert!(
+            applied.contains("use App\\Annotation\\Route;"),
+            "quick fix 必须写出完整 use 语句：\n{applied}"
+        );
+        assert!(applied.contains("/** @Route */"), "短名没被占用时不必别名：\n{applied}");
+    }
+
+    #[test]
+    fn quickfix_renames_annotation_when_short_name_taken() {
+        let text = "<?php\n\nnamespace App\\Http;\n\nuse Vendor\\Http\\Route;\n\n/** @Route */\nfinal class Controller\n{\n}\n";
+        let file = php::parse(text);
+        let annotation = php::all_doc_annotations(text).pop().expect("注解");
+        let edits = quickfix_edits(text, &file, &annotation, "App\\Annotation\\Route");
+        let applied = apply_edits(text, edits);
+        assert!(
+            applied.contains("use App\\Annotation\\Route as Route2;"),
+            "短名被占用时要写别名 use：\n{applied}"
+        );
+        assert!(applied.contains("/** @Route2 */"), "注解名要跟着改成别名：\n{applied}");
+    }
+
+    #[test]
+    fn quickfix_skips_same_namespace_annotation() {
+        let text = "<?php\n\nnamespace App\\Annotation;\n\n/** @Route */\nfinal class Controller\n{\n}\n";
+        let file = php::parse(text);
+        let annotation = php::all_doc_annotations(text).pop().expect("注解");
+        let edits = quickfix_edits(text, &file, &annotation, "App\\Annotation\\Route");
+        assert!(edits.is_empty(), "同命名空间已经能解析，不该再动导入区");
     }
 }
