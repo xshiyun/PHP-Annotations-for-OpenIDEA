@@ -3,6 +3,8 @@ name = "openidea-plugin-php-annotations"
 version = "0.1.0"
 edition = "2024"
 publish = false
+license = "MIT"
+repository = "https://github.com/xshiyun/PHP-Annotations-for-OpenIDEA"
 
 # A plugin builds on its own (target wasm32-wasip2), outside any IDE workspace.
 [workspace]

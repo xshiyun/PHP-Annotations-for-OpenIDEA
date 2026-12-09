@@ -1,14 +1,3 @@
----
-AIGC:
-    Label: "1"
-    ContentProducer: 001191440300708461136T1XGW3
-    ProduceID: 7530ea31be2e175ebb5505a9e7a4ff65_11579996f2e711f1ba5f525400ffa3eb
-    ReservedCode1: cT26aD+wgAhm6gfPUkEPyHqQZi9Ng73+h0dGej/iyJfT0G33h7l0t+sSy3IpP8wobcK7UuQ1t0YNDTE9drGD3kFtjdaBJJ7me1Q3b8Dl4x88r3RZy9s6Op5IXSz98y/7K7tPy22IruHRfenK9nBHQo02fQNG+gJtuyH879PQ/rQQN2iO6mjiC5F181o=
-    ContentPropagator: 001191440300708461136T1XGW3
-    PropagateID: 7530ea31be2e175ebb5505a9e7a4ff65_11579996f2e711f1ba5f525400ffa3eb
-    ReservedCode2: cT26aD+wgAhm6gfPUkEPyHqQZi9Ng73+h0dGej/iyJfT0G33h7l0t+sSy3IpP8wobcK7UuQ1t0YNDTE9drGD3kFtjdaBJJ7me1Q3b8Dl4x88r3RZy9s6Op5IXSz98y/7K7tPy22IruHRfenK9nBHQo02fQNG+gJtuyH879PQ/rQQN2iO6mjiC5F181o=
----
-
 # PHP Annotations for OpenIDEA
 
 参考 PhpStorm 的 *PHP Annotations* 插件，为 OpenIDEA 提供 docblock 注解（annotation）与 PHP 8 Attribute 的编辑支持。
@@ -46,7 +35,7 @@ php-annotations-openidea/
 ```bash
 source "$HOME/.cargo/env"
 rustup target add wasm32-wasip2        # 只需一次
-cargo test                             # 7 个解析单测
+cargo test                             # 10 个解析单测
 cargo build --release --target wasm32-wasip2
 cp target/wasm32-wasip2/release/openidea_plugin_php_annotations.wasm dist/plugin.wasm
 ```
@@ -74,6 +63,14 @@ JSON
 
 ## 已知限制
 
-- 索引上限 4000 个 `**/*.php` 文件，注解类数量受项目规模影响；大型仓库建议对 `vendor/` 之外的代码生效（当前仅跳过 `node_modules`）。
+- 索引按窄 glob（`**/Annotation/*.php`、`**/Annotation/**/*.php`、`**/*Annotation*.php`、`**/*Attribute*.php`）扫描，上限 3000 个文件；`vendor/` 中被 `find-files` 跳过的注解类通过 PSR-4 与 `vendor/<vendor>/<pkg>/src/` 路径兜底定位。
 - 注解参数（`@Route("/x")` 中的表达式）不做校验，仅解析注解名。
 - 类型名（`@var User` 里的 `User`）不属于本插件职责，交 PHP 语言能力处理。
+
+## 许可证
+
+MIT，见 [LICENSE](LICENSE)。
+
+## 市场
+
+插件 id `xshiyun.php-annotations`，通过 [openidea-plugins](https://github.com/l0ng-ai/openidea-plugins) 登记上架。

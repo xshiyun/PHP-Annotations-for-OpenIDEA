@@ -3,10 +3,11 @@ name = "PHP Annotations"
 version = "0.1.0"
 description = "PHP 注解（annotation）支持：docblock 里 @ 的补全、跳转定义、悬停文档、无法解析注解的提示与 import 快速修复。"
 authors = ["Body"]
+homepage = "https://github.com/xshiyun/PHP-Annotations-for-OpenIDEA"
 # Marketplace categories (up to 3): languages, themes, icon-themes, linters,
 # vcs, ai, frameworks, tools, other.
 categories = ["frameworks", "tools"]
-engines.openidea = "^1.4"
+engines.openidea = "^1.21"
 # Built by `cargo build --release --target wasm32-wasip2`, copied to dist/.
 wasm = "dist/plugin.wasm"
 
