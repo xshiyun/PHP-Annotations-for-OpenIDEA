@@ -890,15 +890,69 @@ fn after_declares(text: &str, b: &[u8], from: usize) -> usize {
             }
             break;
         }
-        if j >= b.len() || !kw(b, j, "declare") {
+        if j >= b.len() {
             return at;
         }
-        let end = semicolon_after(b, j + "declare".len());
-        if end == 0 {
-            return at;
+        match skip_declare(text, b, j) {
+            Some(end) => at = end,
+            None => return at,
         }
-        at = end;
     }
+}
+
+/// 跨过一条 `declare (...) ;`。`declare` 是关键字，大小写不敏感；
+/// 括号里的内容可能跨行、含注释或字符串，所以要真正做括号配对。
+fn skip_declare(text: &str, b: &[u8], at: usize) -> Option<usize> {
+    if !kw_ci(b, at, "declare") {
+        return None;
+    }
+    let mut j = at + "declare".len();
+    skip_ws(b, &mut j);
+    if b.get(j) != Some(&b'(') {
+        return None;
+    }
+    let close = matching_paren(text, b, j)?;
+    let mut k = close;
+    skip_ws(b, &mut k);
+    // `declare(strict_types=1):` / `enddeclare` 之类的替代语法不在这里处理。
+    if b.get(k) == Some(&b';') { Some(k + 1) } else { None }
+}
+
+/// 从 `open` 处的 `(` 起找到配对的 `)`，返回它之后的位置。跳过字符串与注释。
+fn matching_paren(text: &str, b: &[u8], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut j = open;
+    while j < b.len() {
+        match b[j] {
+            b'(' => {
+                depth += 1;
+                j += 1;
+            }
+            b')' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(j + 1);
+                }
+                j += 1;
+            }
+            b'\'' | b'"' => j = string_end(b, j, b[j]),
+            b'/' if b.get(j + 1) == Some(&b'/') => j = line_end(b, j),
+            b'/' if b.get(j + 1) == Some(&b'*') => j = block_end(b, j),
+            b'#' if b.get(j + 1) != Some(&b'[') => j = line_end(b, j),
+            _ => j += 1,
+        }
+    }
+    let _ = text;
+    None
+}
+
+/// 大小写不敏感的整词匹配，用于 PHP 关键字（`Declare` 与 `declare` 等价）。
+fn kw_ci(b: &[u8], at: usize, word: &str) -> bool {
+    let w = word.as_bytes();
+    at + w.len() <= b.len()
+        && b[at..at + w.len()].eq_ignore_ascii_case(w)
+        && b.get(at + w.len()).is_none_or(|c| !is_ident(*c))
+        && (at == 0 || !is_ident(b[at - 1]))
 }
 
 fn semicolon_after(b: &[u8], from: usize) -> usize {

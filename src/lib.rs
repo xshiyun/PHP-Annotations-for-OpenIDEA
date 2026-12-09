@@ -631,4 +631,61 @@ mod tests {
         );
         assert!(!accepted.contains("use App\\Annotation\\Route;\n// entry point"), "\n{accepted}");
     }
+
+    #[test]
+    fn accepted_completion_keeps_declare_first_when_it_spans_lines() {
+        let text = "<?php\ndeclare(\n    strict_types = 1\n);\n\n/** @Ro */\nfinal class Controller\n{\n}\n";
+        let accepted = accept(text, "Ro", "App\\Annotation\\Route", typed_at_of(text, "Ro"));
+
+        assert!(
+            accepted.contains("declare(\n    strict_types = 1\n);\nuse App\\Annotation\\Route;"),
+            "多行 declare 后面才允许出现 use：\n{accepted}"
+        );
+    }
+
+    #[test]
+    fn accepted_completion_keeps_declare_first_case_insensitively() {
+        let text = "<?php\nDECLARE(strict_types=1);\n\n/** @Ro */\nfinal class Controller\n{\n}\n";
+        let accepted = accept(text, "Ro", "App\\Annotation\\Route", typed_at_of(text, "Ro"));
+
+        assert!(
+            accepted.contains("DECLARE(strict_types=1);\nuse App\\Annotation\\Route;"),
+            "PHP 关键字不区分大小写，declare 仍要先写：\n{accepted}"
+        );
+    }
+
+    #[test]
+    fn accepted_completion_keeps_declare_first_with_tricky_value() {
+        let text = "<?php\ndeclare(encoding = 'ISO-8859-1) gorilla');\n\n/** @Ro */\nfinal class Controller\n{\n}\n";
+        let accepted = accept(text, "Ro", "App\\Annotation\\Route", typed_at_of(text, "Ro"));
+
+        assert!(
+            accepted.contains("'ISO-8859-1) gorilla');\nuse App\\Annotation\\Route;"),
+            "括号扫描不能把字符串里的 ) 当结束：\n{accepted}"
+        );
+    }
+
+    #[test]
+    fn import_position_survives_every_declare_shape() {
+        for text in [
+            "<?php\ndeclare(strict_types=1);\n",
+            "<?php\r\ndeclare(strict_types=1);\r\n",
+            "<?php\n/* head */\ndeclare(strict_types=1);\n",
+            "<?php\n# hash comment\ndeclare(strict_types=1);\n",
+            "<?php\ndeclare(strict_types=1);\ndeclare(ticks=1);\n",
+            "<?php\ndeclare(\n  strict_types = 1\n);\n",
+            "<?php\nDeclare(strict_types=1);\n",
+        ] {
+            let file = php::parse(text);
+            let head = text[..file.import_at.min(text.len())].trim_end();
+            assert!(
+                !head.to_ascii_lowercase().contains("declare") || head.ends_with(';'),
+                "导入位置不能落在 declare 语句中间（{text:?} → {head:?}）"
+            );
+            assert!(
+                head.matches('(').count() == head.matches(')').count(),
+                "导入位置不能落在未闭合的 declare 括号里（{text:?} → {head:?}）"
+            );
+        }
+    }
 }
